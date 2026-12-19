@@ -1374,3 +1374,81 @@ class BlobPathHelpersTestCase(base.ShakenFistTestCase):
         self.assertEqual(
             blob.Blob.filepath(blob_uuid),
             blob.Blob.ensure_filepath(blob_uuid))
+
+
+class _TransferAttempted(Exception):
+    """Raised where a transfer row would be written, to stop the test."""
+
+
+class AttemptTransferSourceTestCase(base.ShakenFistTestCase):
+    """A blob is only fetched from a node which can serve the transfer.
+
+    A stopped node keeps its BLOB_LOCATION rows -- nothing removes them
+    while its daemons are down -- so a blob whose only copy is on one has
+    a location which cannot answer on the transfer socket. The source
+    filter used to ask for nodes in Node.INACTIVE_STATES, which is
+    deleted, error and missing only, so a stopped node was offered as the
+    source and the fetch failed four times as though the cluster were
+    broken instead of reporting that there is no online source.
+    """
+
+    BLOB_UUID = '3f1c8b7e-5a2d-4c9e-8b61-2d7e4f9a0c33'
+    STOPPED_NODE = 'sf-4'
+
+    def _blob(self):
+        return blob.Blob(BlobData(
+            uuid=self.BLOB_UUID,
+            modified=1234567890.0,
+            fetched_at=1234567891.0,
+            version=blob.Blob.current_version))
+
+    def _run(self, locations, online_fqdns):
+        b = self._blob()
+        online = [
+            mock.MagicMock(fqdn=fqdn, state=mock.MagicMock(value='created'))
+            for fqdn in online_fqdns]
+
+        def fake_nodes(filters, prefilter=None, namespace=None):
+            # The inactive set is deleted, error and missing: a stopped
+            # node is in neither set, which is the whole defect.
+            if prefilter == 'inactive':
+                return []
+            return online
+
+        written = []
+        tmpdir = tempfile.mkdtemp()
+        partial = os.path.join(tmpdir, 'blob.partial')
+
+        def record_transfer(transfer):
+            written.append(transfer)
+            raise _TransferAttempted()
+
+        with mock.patch.object(
+                blob.Blob, 'locations', new_callable=mock.PropertyMock,
+                return_value=list(locations)), \
+                mock.patch('shakenfist.blob.Nodes',
+                           side_effect=fake_nodes), \
+                mock.patch.object(blob.Blob, 'ensure_filedir'), \
+                mock.patch('shakenfist.blob.add_event_multi') as events, \
+                mock.patch('shakenfist.blob.mariadb.create_blob_transfer',
+                           side_effect=record_transfer):
+            try:
+                b._attempt_transfer([], partial, partial + '.full')
+            except Exception as e:
+                return e, events, written
+            return None, events, written
+
+    def test_a_stopped_source_is_not_a_source(self):
+        raised, events, written = self._run([self.STOPPED_NODE], [])
+        self.assertIsInstance(raised, exceptions.BlobMissing)
+        self.assertIn('no online sources', str(raised))
+        self.assertEqual([], written)
+        self.assertIn(
+            'there are no online sources for this blob',
+            [c[0][2] for c in events.call_args_list])
+
+    def test_an_online_source_is_still_used(self):
+        raised, events, written = self._run(
+            [self.STOPPED_NODE, 'sf-6'], ['sf-6'])
+        self.assertIsInstance(raised, _TransferAttempted)
+        self.assertEqual('sf-6', written[0].source_node)

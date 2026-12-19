@@ -842,14 +842,28 @@ class Blob(dbowo):
         Blob.ensure_filedir(self.uuid)
         with open(partial_path, 'wb') as f:
             locations = self.locations
-            for n in Nodes([], prefilter='inactive'):
-                if n.fqdn in locations:
-                    LOG.with_fields({
-                        'node': n,
-                        'state': n.state.value}).debug(
-                        'Node is inactive, ignoring '
-                        'blob location')
-                    locations.remove(n.fqdn)
+
+            # A source has to be a node which can answer on its transfer
+            # socket, so the question is whether the node is in service,
+            # not whether it is in the narrower set Node calls inactive.
+            # 'stopping' and 'stopped' are in neither Node.ACTIVE_STATES
+            # nor Node.INACTIVE_STATES, and a node in either has no daemon
+            # left to serve the transfer. Filtering for the inactive set
+            # kept such a node as a source, so a blob whose only copy was
+            # on a stopped node was fetched from there: four connection
+            # failures forty seconds apart, reported as a transfer that
+            # would not work rather than as there being no online source.
+            # request_replication() already declines to count a copy on a
+            # node which is not 'created' as a replica, so this asks the
+            # same question the replicator asks.
+            online = {n.fqdn for n in Nodes([], prefilter='active')}
+            for node_name in list(locations):
+                if node_name in online:
+                    continue
+                LOG.with_fields({
+                    'node': node_name}).debug(
+                    'Node is not in service, ignoring blob location')
+                locations.remove(node_name)
             if len(locations) == 0:
                 add_event_multi(
                     EVENT_TYPE_AUDIT, affected_objects,
