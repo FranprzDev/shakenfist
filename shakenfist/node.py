@@ -290,7 +290,7 @@ class Node(dbo):
     # missing-node check used to test for it anyway; the test was removed
     # rather than the state invented (issue 5302).
     state_targets = {
-        None: (dbo.STATE_INITIAL),
+        None: (dbo.STATE_INITIAL,),
         dbo.STATE_INITIAL: (
             dbo.STATE_CREATED, dbo.STATE_ERROR, STATE_MISSING, STATE_DEGRADED),
         dbo.STATE_CREATED: (
@@ -315,7 +315,7 @@ class Node(dbo):
         # And even from being deleted. This is because you need to delete the node to
         # get the instances on the node to be marked as gone, but then you might repair
         # the node and return it to service.
-        dbo.STATE_DELETED: (dbo.STATE_CREATED),
+        dbo.STATE_DELETED: (dbo.STATE_CREATED,),
     }
 
     def __init__(self, data: NodeData) -> None:
